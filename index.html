@@ -61,6 +61,20 @@
       </ul>
 
       <!-- User Chip & Right Controls -->
+       <!-- Theme Toggle -->
+<button
+  class="theme-toggle"
+  id="theme-toggle"
+  onclick="app.toggleTheme()"
+  title="Toggle Dark/Light Theme"
+  aria-label="Toggle Dark/Light Theme"
+>
+  <i data-lucide="moon" id="theme-icon"></i>
+  <span id="theme-text">Dark</span>
+</button>
+
+<!-- User Chip & Right Controls -->
+<div class="user-profile-badge" id="nav-user-chip" style="display: none;">
       <div class="user-profile-badge" id="nav-user-chip" style="display: none;">
         <div class="user-avatar" id="nav-avatar-initials">U</div>
         <div style="display: flex; flex-direction: column;">
@@ -236,7 +250,7 @@
       </div>
 
       <!-- Quick Platform Overview Banner -->
-      <div class="card" style="margin-top: 24px; background: linear-gradient(135deg, #FFFFFF 0%, var(--bg-subtle) 100%);">
+      <div class="card" style="margin-top: 24px; background: linear-gradient(135deg, var(--bg-surface) 0%, var(--bg-subtle) 100%);"></div>
         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 20px;">
           <div>
             <h3 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 4px;">Campus Activity Overview</h3>
