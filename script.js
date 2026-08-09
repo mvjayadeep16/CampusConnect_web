@@ -51,18 +51,13 @@ class CampusConnectApp {
   }
 
   // --- 1. INITIALIZATION & AUTH ---
-async init() {
-  console.log("Initializing CampusConnect Platform...");
-
-  this.initSupabaseClient();
-
-  // Load saved theme before rendering the application
-  this.loadTheme();
-
-  this.loadLocalStorageFallback();
-  this.checkSession();
-  this.setupEventListeners();
-}
+  async init() {
+    console.log("Initializing CampusConnect Platform...");
+    this.initSupabaseClient();
+    this.loadLocalStorageFallback();
+    this.checkSession();
+    this.setupEventListeners();
+  }
 
   initSupabaseClient() {
     try {
@@ -1617,61 +1612,3 @@ async init() {
 // Instantiate and initialize global application singleton
 window.app = new CampusConnectApp();
 document.addEventListener('DOMContentLoaded', () => window.app.init());
-/* ==========================================
-   DARK / LIGHT THEME SYSTEM
-   ========================================== */
-
-CampusConnectApp.prototype.toggleTheme = function () {
-  const body = document.body;
-
-  body.classList.toggle('dark-theme');
-
-  const isDark = body.classList.contains('dark-theme');
-
-  // Save user's preference
-  localStorage.setItem('cc_theme', isDark ? 'dark' : 'light');
-
-  this.updateThemeButton();
-
-  console.log(`Theme changed to: ${isDark ? 'Dark' : 'Light'}`);
-};
-
-
-/* Apply saved theme when application starts */
-
-CampusConnectApp.prototype.loadTheme = function () {
-  const savedTheme = localStorage.getItem('cc_theme');
-
-  if (savedTheme === 'dark') {
-    document.body.classList.add('dark-theme');
-  } else {
-    document.body.classList.remove('dark-theme');
-  }
-
-  this.updateThemeButton();
-};
-
-
-/* Update moon/sun icon and button text */
-
-CampusConnectApp.prototype.updateThemeButton = function () {
-  const icon = document.getElementById('theme-icon');
-  const text = document.getElementById('theme-text');
-
-  if (!icon || !text) return;
-
-  const isDark = document.body.classList.contains('dark-theme');
-
-  if (isDark) {
-    icon.setAttribute('data-lucide', 'sun');
-    text.textContent = 'Light';
-  } else {
-    icon.setAttribute('data-lucide', 'moon');
-    text.textContent = 'Dark';
-  }
-
-  // Refresh Lucide icon
-  if (window.lucide) {
-    window.lucide.createIcons();
-  }
-};
