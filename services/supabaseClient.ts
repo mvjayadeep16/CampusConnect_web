@@ -7,7 +7,6 @@ let cachedClient: SupabaseClient | null = null;
 
 /**
  * Returns true only when real Supabase environment variables are configured.
- * Falls back cleanly to localStorage demo mode when unset or placeholder.
  */
 export function isSupabaseConfigured(): boolean {
   return (
@@ -25,7 +24,38 @@ export function getSupabaseClient(): SupabaseClient | null {
   }
 
   if (!cachedClient) {
-    cachedClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    cachedClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: {
+        detectSessionInUrl: true,
+        persistSession: true,
+        autoRefreshToken: true,
+      },
+    });
   }
   return cachedClient;
+}
+
+/**
+ * Creates a stateless Supabase client pinned to an explicit user access token
+ * so PostgREST queries can never fall back to the `anon` role during auth lock races.
+ */
+export function createAuthenticatedSupabaseClient(
+  accessToken: string
+): SupabaseClient | null {
+  if (!isSupabaseConfigured() || !accessToken) {
+    return null;
+  }
+
+  return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+    global: {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    },
+  });
 }

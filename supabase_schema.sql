@@ -4,7 +4,29 @@
 -- integrity triggers, and initial demonstration events.
 
 -- ============================================================================
--- 0. SECURITY HELPER FUNCTIONS (SECURITY DEFINER to avoid RLS recursion)
+-- 1. PROFILES TABLE (Created first so helper functions can reference it)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.profiles (
+    id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+    full_name TEXT NOT NULL,
+    email TEXT UNIQUE NOT NULL,
+    course TEXT NOT NULL,
+    year TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('Student', 'Senior/Alumni', 'Admin')),
+    is_admin BOOLEAN NOT NULL DEFAULT FALSE,
+    rejected_reports_count INT NOT NULL DEFAULT 0 CHECK (rejected_reports_count >= 0),
+    is_flagged BOOLEAN NOT NULL DEFAULT FALSE,
+    profile_completed BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.profiles
+    ADD COLUMN IF NOT EXISTS profile_completed BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+
+-- ============================================================================
+-- 1B. SECURITY HELPER FUNCTIONS (SECURITY DEFINER to avoid RLS recursion)
 -- ============================================================================
 CREATE OR REPLACE FUNCTION public.is_admin()
 RETURNS BOOLEAN
@@ -56,24 +78,6 @@ GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.is_senior_or_admin() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.is_flagged_user() TO authenticated;
 
--- ============================================================================
--- 1. PROFILES TABLE
--- ============================================================================
-CREATE TABLE IF NOT EXISTS public.profiles (
-    id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
-    full_name TEXT NOT NULL,
-    email TEXT UNIQUE NOT NULL,
-    course TEXT NOT NULL,
-    year TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('Student', 'Senior/Alumni', 'Admin')),
-    is_admin BOOLEAN NOT NULL DEFAULT FALSE,
-    rejected_reports_count INT NOT NULL DEFAULT 0 CHECK (rejected_reports_count >= 0),
-    is_flagged BOOLEAN NOT NULL DEFAULT FALSE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
-
 DROP POLICY IF EXISTS "Allow public read access on profiles" ON public.profiles;
 DROP POLICY IF EXISTS "Allow users to insert their own profile" ON public.profiles;
 DROP POLICY IF EXISTS "Allow users or admins to update profiles" ON public.profiles;
@@ -85,11 +89,13 @@ DROP POLICY IF EXISTS "profiles_delete_admin" ON public.profiles;
 -- Only authenticated campus users can read profiles (prevents anonymous email scraping)
 CREATE POLICY "profiles_select_authenticated"
     ON public.profiles FOR SELECT
-    USING (auth.role() = 'authenticated');
+    TO authenticated
+    USING (auth.uid() IS NOT NULL);
 
 -- Users can only insert their own non-admin, unflagged profile
 CREATE POLICY "profiles_insert_own_non_admin"
     ON public.profiles FOR INSERT
+    TO authenticated
     WITH CHECK (
         auth.uid() = id
         AND role IN ('Student', 'Senior/Alumni')
@@ -102,6 +108,7 @@ CREATE POLICY "profiles_insert_own_non_admin"
 -- (Sensitive columns are additionally locked by guard_profile_sensitive_columns trigger)
 CREATE POLICY "profiles_update_own_or_admin"
     ON public.profiles FOR UPDATE
+    TO authenticated
     USING (auth.uid() = id OR public.is_admin())
     WITH CHECK (
         public.is_admin()
@@ -114,23 +121,39 @@ CREATE POLICY "profiles_update_own_or_admin"
 
 CREATE POLICY "profiles_delete_admin"
     ON public.profiles FOR DELETE
+    TO authenticated
     USING (public.is_admin());
 
 -- Prevent non-admins from escalating role/is_admin or resetting moderation counters
+-- (Allows setting Student / Senior/Alumni once during initial Google OAuth profile completion)
 CREATE OR REPLACE FUNCTION public.guard_profile_sensitive_columns()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
+DECLARE
+    is_initial_onboarding BOOLEAN;
 BEGIN
     IF NOT public.is_admin() THEN
-        IF NEW.role IS DISTINCT FROM OLD.role
-           OR NEW.is_admin IS DISTINCT FROM OLD.is_admin
+        is_initial_onboarding := (OLD.profile_completed = FALSE AND NEW.profile_completed = TRUE);
+
+        IF NEW.is_admin IS DISTINCT FROM OLD.is_admin
            OR NEW.rejected_reports_count IS DISTINCT FROM OLD.rejected_reports_count
            OR NEW.is_flagged IS DISTINCT FROM OLD.is_flagged
            OR NEW.email IS DISTINCT FROM OLD.email THEN
-            RAISE EXCEPTION 'Only administrators may modify role, admin status, email, or moderation flags.';
+            RAISE EXCEPTION 'Only administrators may modify admin status, email, or moderation flags.';
+        END IF;
+
+        IF NEW.role = 'Admin' THEN
+            RAISE EXCEPTION 'Users cannot self-assign the Admin role.';
+        END IF;
+
+        IF NOT is_initial_onboarding AND (
+            NEW.role IS DISTINCT FROM OLD.role
+            OR NEW.profile_completed IS DISTINCT FROM OLD.profile_completed
+        ) THEN
+            RAISE EXCEPTION 'Only administrators may modify role after onboarding.';
         END IF;
     END IF;
     RETURN NEW;
@@ -603,6 +626,7 @@ AS $$
 DECLARE
     requested_role TEXT;
     safe_role TEXT;
+    resolved_name TEXT;
 BEGIN
     requested_role := COALESCE(new.raw_user_meta_data->>'role', 'Student');
     safe_role := CASE
@@ -610,20 +634,27 @@ BEGIN
         ELSE 'Student'
     END;
 
-    INSERT INTO public.profiles (id, full_name, email, course, year, role, is_admin)
+    resolved_name := COALESCE(
+        NULLIF(new.raw_user_meta_data->>'full_name', ''),
+        NULLIF(new.raw_user_meta_data->>'name', ''),
+        NULLIF(split_part(new.email, '@', 1), ''),
+        'Student User'
+    );
+
+    INSERT INTO public.profiles (id, full_name, email, course, year, role, is_admin, profile_completed)
     VALUES (
         new.id,
-        COALESCE(new.raw_user_meta_data->>'full_name', 'Student User'),
+        resolved_name,
         new.email,
         COALESCE(new.raw_user_meta_data->>'course', 'Computer Science'),
         COALESCE(new.raw_user_meta_data->>'year', '2nd Year'),
         safe_role,
+        FALSE,
         FALSE
     )
     ON CONFLICT (id) DO UPDATE SET
-        full_name = EXCLUDED.full_name,
-        course = EXCLUDED.course,
-        year = EXCLUDED.year;
+        full_name = COALESCE(NULLIF(public.profiles.full_name, ''), EXCLUDED.full_name),
+        email = EXCLUDED.email;
     RETURN NEW;
 END;
 $$;
@@ -657,3 +688,31 @@ VALUES
     'Hands-on session on building scalable microservices, load balancers, and caching systems with alumni tech leads.'
 )
 ON CONFLICT (id) DO NOTHING;
+
+-- ============================================================================
+-- 8. SCHEMA & TABLE PRIVILEGES (Required for authenticated REST access; RLS enforces row rules)
+-- ============================================================================
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+
+REVOKE ALL ON public.profiles FROM anon;
+REVOKE ALL ON public.issues FROM anon;
+REVOKE ALL ON public.issue_upvotes FROM anon;
+REVOKE ALL ON public.edu_posts FROM anon;
+REVOKE ALL ON public.edu_replies FROM anon;
+REVOKE ALL ON public.edu_edit_suggestions FROM anon;
+REVOKE ALL ON public.events FROM anon;
+REVOKE ALL ON public.event_interests FROM anon;
+REVOKE ALL ON public.teammate_requests FROM anon;
+REVOKE ALL ON public.moderation_queue FROM anon;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.profiles TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.issues TO authenticated;
+GRANT SELECT, INSERT, DELETE ON public.issue_upvotes TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.edu_posts TO authenticated;
+GRANT SELECT, INSERT, DELETE ON public.edu_replies TO authenticated;
+GRANT SELECT, INSERT, DELETE ON public.edu_edit_suggestions TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.events TO authenticated;
+GRANT SELECT, INSERT, DELETE ON public.event_interests TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.teammate_requests TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.moderation_queue TO authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;

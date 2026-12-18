@@ -15,10 +15,11 @@ import { Navbar } from "@/components/Navbar";
 import { ProfileView } from "@/components/ProfileView";
 import { ToastContainer } from "@/components/ToastContainer";
 import {
-  loginWithCredentials,
+  completeGoogleOnboarding,
+  fetchProfileForSession,
   logoutUser,
-  requestPasswordReset,
-  signupUser,
+  resolveSupabaseSessionProfile,
+  signInWithGoogle,
 } from "@/services/authService";
 import {
   actOnModerationItemRecord,
@@ -38,6 +39,7 @@ import {
 } from "@/services/campusService";
 import { checkProfanity } from "@/services/profanityService";
 import { loadOrSeedStore } from "@/services/storageService";
+import { getSupabaseClient } from "@/services/supabaseClient";
 import type {
   AppSection,
   CampusEvent,
@@ -59,11 +61,15 @@ import type {
 
 export default function HomePage() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [onboardingUser, setOnboardingUser] = useState<UserProfile | null>(
+    null
+  );
   const [userProfiles, setUserProfiles] = useState<Record<string, UserProfile>>(
     {}
   );
   const [activeSection, setActiveSection] = useState<AppSection>("auth");
   const [isAuthSubmitting, setIsAuthSubmitting] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const [issues, setIssues] = useState<Issue[]>([]);
   const [issueUpvotes, setIssueUpvotes] = useState<Set<string>>(new Set());
@@ -95,6 +101,34 @@ export default function HomePage() {
     }, 4000);
   }, []);
 
+  const applyResolvedProfile = useCallback(
+    (profile: UserProfile | null) => {
+      if (!profile) {
+        setCurrentUser(null);
+        setOnboardingUser(null);
+        setActiveSection("auth");
+        return;
+      }
+
+      setUserProfiles((prev) => ({
+        ...prev,
+        [profile.email.toLowerCase()]: profile,
+      }));
+
+      if (profile.profile_completed === false) {
+        setCurrentUser(null);
+        setOnboardingUser(profile);
+        setActiveSection("auth");
+        return;
+      }
+
+      setOnboardingUser(null);
+      setCurrentUser(profile);
+      setActiveSection((prev) => (prev === "auth" ? "dashboard" : prev));
+    },
+    []
+  );
+
   useEffect(() => {
     const hydrated = loadOrSeedStore();
     setUserProfiles(hydrated.userProfiles);
@@ -107,13 +141,46 @@ export default function HomePage() {
     setTeammateRequests(hydrated.teammateRequests);
     setModerationQueue(hydrated.moderationQueue);
 
-    if (hydrated.currentUser) {
-      setCurrentUser(hydrated.currentUser);
-      setActiveSection("dashboard");
-    } else {
-      setActiveSection("auth");
-    }
-  }, []);
+    let active = true;
+
+    resolveSupabaseSessionProfile().then((res) => {
+      if (!active) return;
+      if (res.error) {
+        setAuthError(res.error);
+        showToast(res.error, "error");
+      }
+      applyResolvedProfile(res.user);
+    });
+
+    const supabase = getSupabaseClient();
+    const authSubscription = supabase?.auth.onAuthStateChange(
+      (event, session) => {
+        if (!active) return;
+        if (event === "SIGNED_OUT" || !session?.user) {
+          applyResolvedProfile(null);
+          return;
+        }
+        if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
+          setTimeout(async () => {
+            if (!active) return;
+            const res = await fetchProfileForSession(session);
+            if (!active) return;
+            if (res.error) {
+              setAuthError(res.error);
+            } else {
+              setAuthError(null);
+            }
+            applyResolvedProfile(res.user);
+          }, 0);
+        }
+      }
+    );
+
+    return () => {
+      active = false;
+      authSubscription?.data.subscription.unsubscribe();
+    };
+  }, [applyResolvedProfile, showToast]);
 
   const navigateTo = useCallback(
     (sectionId: AppSection) => {
@@ -133,58 +200,53 @@ export default function HomePage() {
     [currentUser]
   );
 
-  // --- Auth handlers ---
-  const handleLogin = async (email: string, password: string) => {
+  // --- Google OAuth & Onboarding handlers ---
+  const handleGoogleSignIn = async () => {
+    setAuthError(null);
     setIsAuthSubmitting(true);
-    const res = await loginWithCredentials(email, password);
-    setIsAuthSubmitting(false);
-
-    if (!res.ok || !res.user) {
-      showToast(res.error || "Login failed.", "error");
-      return;
+    const res = await signInWithGoogle();
+    if (!res.ok) {
+      setIsAuthSubmitting(false);
+      const msg = res.error || "Google Sign-In failed.";
+      setAuthError(msg);
+      showToast(msg, "error");
     }
-
-    setCurrentUser(res.user);
-    showToast(`Welcome back, ${res.user.name}!`, "success");
-    setActiveSection("dashboard");
   };
 
-  const handleSignup = async (payload: {
+  const handleCompleteOnboarding = async (payload: {
     name: string;
-    email: string;
-    password: string;
     course: string;
     year: string;
-    role: UserRole;
+    role: Extract<UserRole, "Student" | "Senior/Alumni">;
   }) => {
+    if (!onboardingUser) return;
+    setAuthError(null);
     setIsAuthSubmitting(true);
-    const res = await signupUser(payload);
+    const res = await completeGoogleOnboarding(onboardingUser.id, payload);
     setIsAuthSubmitting(false);
 
     if (!res.ok || !res.user) {
-      showToast(res.error || "Signup failed.", "error");
+      const msg = res.error || "Could not complete profile setup.";
+      setAuthError(msg);
+      showToast(msg, "error");
       return;
     }
 
+    setOnboardingUser(null);
     setCurrentUser(res.user);
-    setUserProfiles((prev) => ({ ...prev, [res.user!.email]: res.user! }));
-    showToast(`Account registered successfully for ${res.user.email}`, "success");
+    setUserProfiles((prev) => ({
+      ...prev,
+      [res.user!.email.toLowerCase()]: res.user!,
+    }));
+    showToast(`Welcome to CampusConnect, ${res.user.name}!`, "success");
     setActiveSection("dashboard");
-  };
-
-  const handleForgotPassword = async () => {
-    const email = window.prompt(
-      "Enter your registered college email for password reset instructions:"
-    );
-    if (email) {
-      await requestPasswordReset(email);
-      showToast(`Password reset link sent to ${email}`, "info");
-    }
   };
 
   const handleLogout = async () => {
     await logoutUser();
     setCurrentUser(null);
+    setOnboardingUser(null);
+    setAuthError(null);
     setActiveSection("auth");
     showToast("Logged out successfully.", "info");
   };
@@ -516,9 +578,11 @@ export default function HomePage() {
         <AuthView
           active={activeSection === "auth"}
           isSubmitting={isAuthSubmitting}
-          onLogin={handleLogin}
-          onSignup={handleSignup}
-          onForgotPassword={handleForgotPassword}
+          authError={authError}
+          onboardingUser={onboardingUser}
+          onGoogleSignIn={handleGoogleSignIn}
+          onCompleteOnboarding={handleCompleteOnboarding}
+          onSwitchAccount={handleLogout}
         />
 
         <DashboardView

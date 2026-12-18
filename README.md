@@ -25,8 +25,8 @@ It brings three core campus workflows together under one roof:
   - [8. Admin Moderation & Safety Rules (`components/ModerationView.tsx`)](#8-admin-moderation--safety-rules-componentsmoderationviewtsx)
   - [9. Hardened Database Schema & RLS (`supabase_schema.sql`)](#9-hardened-database-schema--rls-supabase_schemasql)
 - [Running the Project](#running-the-project)
-- [Demo Accounts](#demo-accounts)
-- [Connecting Your Own Supabase Project](#connecting-your-own-supabase-project)
+- [Authentication Notes](#authentication-notes)
+- [Setting Up Supabase + Google OAuth (Step-by-Step)](#setting-up-supabase--google-oauth-step-by-step)
 
 ---
 
@@ -39,7 +39,7 @@ Campusconnect_web/
 │   ├── layout.tsx               # Root layout, Google Inter font loader, and metadata
 │   └── page.tsx                 # Main SPA client page orchestrating views, modals, toasts, and state
 ├── components/
-│   ├── AuthView.tsx             # Login & Sign Up tabs with college email validation & loading spinner
+│   ├── AuthView.tsx             # Google-only Sign-In card & first-time college profile completion form
 │   ├── CampusModals.tsx         # All 8 modal dialogs (New Issue, Duplicate, Edu Post, Edit, Event, Teammate, Report, Notifications)
 │   ├── CompetenceView.tsx       # Module 3: Hackathons & Workshops feed, interest toggle, teammate finder
 │   ├── DashboardView.tsx        # Home hub with 3 module cards and live activity overview counters
@@ -95,7 +95,7 @@ Campusconnect_web/
 | **`services/supabaseClient.ts`** | Instantiates `@supabase/supabase-js` from `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` when real credentials are provided, and returns `null` cleanly in local demo mode. |
 | **`services/storageService.ts`** | SSR-safe wrapper around browser `localStorage` using `cc_*` keys (`cc_user_profiles`, `cc_current_user`, `cc_issues`, `cc_issue_upvotes`, `cc_edu_posts`, `cc_edu_replies`, `cc_events`, `cc_teammates`, `cc_mod_queue`, `cc_event_interests`). |
 | **`services/seedData.ts`** | Provides default demo users, sample issues, educational posts/replies, events, and teammate cards when `localStorage` is empty. |
-| **`services/authService.ts`** | Handles `loginWithCredentials()`, `signupUser()`, `requestPasswordReset()`, and `logoutUser()`. Syncs with Supabase Auth (when configured) and validates local accounts. |
+| **`services/authService.ts`** | Handles Google OAuth sign-in (`signInWithGoogle`), session/profile resolution (`resolveSupabaseSessionProfile`), first-time college profile onboarding (`completeGoogleOnboarding`), and `logoutUser()`. |
 | **`services/campusService.ts`** | Pure/modular business operations for duplicate issue detection, issue creation, upvoting, admin status changes + the 3-rejection rule, educational posts/replies/verification, events/interests/teammates, and moderation queue actions. |
 | **`services/profanityService.ts`** | Scans text against `PROFANITY_LIST` using word-boundary regex (`checkProfanity()`). |
 | **`supabase_schema.sql`** | Full Postgres schema with 10 tables, `SECURITY DEFINER` role helpers, hardened Row Level Security (RLS) policies, column-guard and upvote/rejection triggers, and initial event seed data. |
@@ -127,12 +127,12 @@ On client mount (`useEffect` in `app/page.tsx`), `loadOrSeedStore()` reads exist
 
 ### 4. Authentication & Role-Based Access Control (`services/authService.ts`)
 
-- **Log In**: Checks `cc_user_profiles` for the registered email and verifies password match (also calling `supabase.auth.signInWithPassword` if Supabase env vars are configured).
-- **Sign Up**: Registers a new profile with `full_name`, `email`, `password`, `course`, `year`, and `role` (`Student` or `Senior/Alumni`; emails containing `'admin'` receive `Admin` access in local demo mode).
+- **Google-Only Sign-In (`signInWithGoogle`)**: Launches Supabase Google OAuth (`supabase.auth.signInWithOAuth({ provider: "google" })`) allowing verified Google / `@gmail.com` accounts.
+- **First-Time Onboarding (`completeGoogleOnboarding`)**: When a Google user logs in for the first time (`profile_completed = false`), `AuthView` displays a 1-step **Complete Your College Profile** form to set Full Name, Course / Branch, Year of Study, and Role (`Student` or `Senior/Alumni`).
 - **Role Capabilities**:
   - `Student`: Report/upvote issues, ask questions, reply, mark event interest, post hackathon teammate cards.
   - `Senior/Alumni`: All Student capabilities + **Share Experience (Senior)** in Educational Exchange.
-  - `Admin`: All capabilities + **Moderation** navbar tab, inline issue status dropdowns, **Verify** button on Exchange posts, and **Post Event** in Competence Hub.
+  - `Admin`: All capabilities + **Moderation** navbar tab, inline issue status dropdowns, **Verify** button on Exchange posts, and **Post Event** in Competence Hub. (Admins can only be promoted in Supabase SQL Editor, never from the client.)
 
 ### 5. Module 1 — Issue Reporter (`components/IssuesView.tsx`)
 
@@ -203,31 +203,37 @@ npm run typecheck  # Run TypeScript type checking (tsc --noEmit)
 
 ---
 
-## Demo Accounts
+## Authentication Notes
 
-On first launch, `seedData.ts` seeds three accounts in `localStorage` so every role can be tested immediately:
-
-| Role | Email | Password | Capabilities |
-| :--- | :--- | :--- | :--- |
-| **Student** | `student@univ.edu` | `password123` | Report/upvote issues, ask Exchange questions, reply, join events & post teammate cards |
-| **Senior / Alumni** | `senior.alumni@univ.edu` | `password123` | All Student features + publish `Experience` posts in Educational Exchange |
-| **Admin** | `admin@univ.edu` | `admin123` | All features + update issue statuses, verify posts, create events, access Moderation Dashboard |
+Google OAuth via Supabase is the sole login method. Once signed in with Google, sample issues, educational posts, events, and teammate cards from `seedData.ts` are hydrated into `localStorage` automatically so you can explore every module immediately.
 
 ---
 
-## Connecting Your Own Supabase Project
+## Setting Up Supabase + Google OAuth (Step-by-Step)
 
-1. Create a project at [supabase.com](https://supabase.com).
-2. Open the **SQL Editor**, paste `supabase_schema.sql`, and run it to create all tables, triggers, hardened RLS policies, and seed events.
-3. Copy `.env.example` to `.env.local` and set your project credentials:
+1. **Create a free Supabase project** at [supabase.com](https://supabase.com) (no credit card required).
+2. Open **SQL Editor** in Supabase, paste the entire contents of `supabase_schema.sql`, and click **Run**.
+3. Open **Authentication → URL Configuration** in Supabase:
+   - Set **Site URL** to `http://localhost:3000` (for local development).
+   - Add `http://localhost:3000` to **Redirect URLs**.
+4. **Create free Google Cloud OAuth credentials** at [console.cloud.google.com](https://console.cloud.google.com):
+   - Create a project (no billing/card required).
+   - Go to **APIs & Services → OAuth consent screen**, choose **External**, fill in App Name (`CampusConnect`) and your support/developer email, keep default `email` / `profile` / `openid` scopes, and click **Publish App** (switch from *Testing* to *In Production* so any `@gmail.com` user can sign in).
+   - Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID** → **Web application**.
+   - Under **Authorized redirect URIs**, add your Supabase callback URL from **Supabase → Authentication → Providers → Google**:
+     `https://YOUR-PROJECT-REF.supabase.co/auth/v1/callback`
+   - Copy the generated **Client ID** and **Client Secret**.
+5. In **Supabase → Authentication → Providers → Google**, toggle **Enable Sign in with Google** ON, paste your Google **Client ID** and **Client Secret**, and save.
+6. Copy `.env.example` to `.env.local` in your project root and add your Supabase project URL and anon key (found under **Project Settings → API**):
    ```env
    NEXT_PUBLIC_SUPABASE_URL=https://YOUR-PROJECT-REF.supabase.co
    NEXT_PUBLIC_SUPABASE_ANON_KEY=YOUR-SUPABASE-ANON-KEY
    ```
-4. To promote an existing user to Admin in Supabase, run in the SQL Editor:
+7. Restart the dev server (`npm run dev`).
+8. **Promote your Gmail account to Admin** (after signing in once with Google):
    ```sql
    UPDATE public.profiles
-   SET role = 'Admin', is_admin = TRUE
-   WHERE email = 'admin@univ.edu';
+   SET role = 'Admin', is_admin = TRUE, profile_completed = TRUE
+   WHERE email = 'your.email@gmail.com';
    ```
-5. *(Optional next step for full cloud persistence)*: Update the CRUD functions in `services/campusService.ts` to query and mutate tables via `getSupabaseClient()` instead of `localStorage`.
+9. *(Optional next step for full cloud persistence)*: Update the CRUD functions in `services/campusService.ts` to query and mutate tables via `getSupabaseClient()` instead of `localStorage`.

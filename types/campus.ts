@@ -20,6 +20,7 @@ export interface UserProfile {
   is_admin: boolean;
   rejected_reports_count: number;
   is_flagged: boolean;
+  profile_completed?: boolean;
 }
 
 export type IssueStatus =
